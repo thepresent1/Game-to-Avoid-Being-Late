@@ -1,0 +1,40 @@
+rules_version = '2';
+// 누구나 랭킹을 볼 수 있고, 기록은 자기 것만, 이번 주 것만 쓸 수 있다.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /weeks/{week}/players/{uid} {
+      // 한국 시간 월요일 0시에 바뀌는 주 번호 (rank.js의 weekOf와 같은 계산)
+      function thisWeek() {
+        return string(int((request.time.toMillis() + 32400000 - 345600000) / 604800000));
+      }
+      function now(f) { return request.resource.data[f]; }
+      function old(f) { return resource == null ? 0 : resource.data[f]; }
+      function up(f) { return now(f) is int && now(f) - old(f) >= 0 && now(f) - old(f) <= 1; }
+      function added(f) { return now(f) - old(f); }
+
+      // 한 번에 한 판씩만 늘어난다
+      function goodCounts() {
+        return up('plays') && up('lates') && up('moto') && up('truck') && up('car')
+          && now('plays') >= 1 && now('plays') <= 5000
+          && added('lates') + added('moto') + added('truck') + added('car') <= added('plays')
+          && (resource == null || added('plays') == 0 || request.time > resource.data.at + duration.value(2, 's'));
+      }
+      // 기록은 8:49:10(1150초)보다 빠를 수 없고 9시 전이어야 하며, 더 빨라질 때만 바뀐다
+      function goodRecord() {
+        return !('t' in request.resource.data)
+          ? !('name' in request.resource.data) && !('wall' in request.resource.data) && (resource == null || !('t' in resource.data))
+          : now('t') is number && now('t') >= 1150 && now('t') < 1800
+            && now('wall') is bool
+            && now('name') is string && now('name').size() >= 1 && now('name').size() <= 10
+            && (resource == null || !('t' in resource.data) || now('t') <= resource.data.t);
+      }
+
+      allow read: if true;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && week == thisWeek()
+        && request.resource.data.keys().hasOnly(['plays', 'lates', 'moto', 'truck', 'car', 'name', 't', 'wall', 'at'])
+        && request.resource.data.at == request.time
+        && goodCounts() && goodRecord();
+    }
+  }
+}
